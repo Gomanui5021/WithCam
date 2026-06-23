@@ -147,9 +147,8 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
     val configuration = LocalConfiguration.current
     val layoutDirection = LocalLayoutDirection.current
     
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
     var sensorRotation by remember { mutableStateOf(Surface.ROTATION_0) }
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val overlayPhotos = remember { mutableStateListOf<OverlayPhoto>() }
     var selectedPhotoId by remember { mutableStateOf<String?>(null) }
     
@@ -239,15 +238,14 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                 .onGloballyPositioned { containerSize = it.size }
                 .clickable { selectedPhotoId = null }
             ) {
-                val msgRotation = if (isLandscape) (if (sensorRotation == Surface.ROTATION_270) 180f else 0f) else (if (sensorRotation == Surface.ROTATION_180) 180f else 0f)
                 // プレビュー表示エリア
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            if (isLandscape) 
-                                PaddingValues(start = 0.dp, end = 120.dp, top = 0.dp, bottom = 0.dp) 
-                            else 
+                            if (isLandscape)
+                                PaddingValues(start = 0.dp, end = 120.dp, top = 0.dp, bottom = 0.dp)
+                            else
                                 PaddingValues(start = 0.dp, end = 0.dp, top = 40.dp, bottom = 150.dp)
                         )
                         .onGloballyPositioned { coordinates ->
@@ -331,16 +329,20 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                     }
                 }
 
-                // 設定ボタン (右上)
+                // 設定ボタン
                 IconButton(
                     onClick = { showSettings = true },
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 48.dp, end = 16.dp)
+                        .align(if (isLandscape) Alignment.TopStart else Alignment.TopEnd)
+                        .padding(
+                            top = if (isLandscape) 16.dp else 48.dp,
+                            start = if (isLandscape) 16.dp else 0.dp,
+                            end = if (isLandscape) 0.dp else 16.dp
+                        )
                         .size(48.dp)
                         .background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                 ) {
-                    Icon(Icons.Default.Settings, "Settings", modifier = Modifier.size(28.dp).rotate(msgRotation), tint = Color.White)
+                    Icon(Icons.Default.Settings, "Settings", modifier = Modifier.size(28.dp), tint = Color.White)
                 }
 
                 if (isLandscape) {
@@ -351,9 +353,11 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(80.dp, Alignment.CenterVertically)
                         ) {
-                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
+                            IconButton(onClick = {
+                                isCameraOn = false
+                                photoPickerLauncher.launch("image/*")
+                            }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
+                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp), tint = Color.White)
                             }
                             Box(modifier = Modifier.size(84.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(20.dp))
                                 .clickable(enabled = isCameraOn) {
@@ -364,15 +368,10 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                                         showSaveMessage = true
                                     }
                                 }, contentAlignment = Alignment.Center) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp).rotate(iconRotation), tint = Color.Black)
+                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp), tint = Color.Black)
                             }
-                            IconButton(onClick = { 
-                                isCameraOn = false
-                                photoPickerLauncher.launch("image/*") 
-                            }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
+                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
+                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp), tint = Color.White)
                             }
                         }
                     }
@@ -385,8 +384,7 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                             horizontalArrangement = Arrangement.spacedBy(64.dp, Alignment.CenterHorizontally)
                         ) {
                             IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
+                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp), tint = Color.White)
                             }
                             Box(modifier = Modifier.size(84.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(20.dp))
                                 .clickable(enabled = isCameraOn) {
@@ -397,15 +395,13 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                                         showSaveMessage = true
                                     }
                                 }, contentAlignment = Alignment.Center) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp).rotate(iconRotation), tint = Color.Black)
+                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp), tint = Color.Black)
                             }
-                            IconButton(onClick = { 
+                            IconButton(onClick = {
                                 isCameraOn = false
-                                photoPickerLauncher.launch("image/*") 
+                                photoPickerLauncher.launch("image/*")
                             }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
+                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp), tint = Color.White)
                             }
                         }
                     }
@@ -413,12 +409,12 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
 
                 Box(modifier = Modifier.align(Alignment.Center)) {
                     AnimatedVisibility(visible = showShutterMessage, enter = fadeIn(), exit = fadeOut()) {
-                        Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp), modifier = Modifier.rotate(msgRotation)) {
+                        Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp)) {
                             Text(text = "撮影", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     AnimatedVisibility(visible = showSaveMessage, enter = fadeIn(), exit = fadeOut()) {
-                        Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp), modifier = Modifier.rotate(msgRotation)) {
+                        Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp)) {
                             Text(text = "画像を保存しました", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         LaunchedEffect(showSaveMessage) { if (showSaveMessage) { delay(2000); showSaveMessage = false } }
