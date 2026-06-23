@@ -1,9 +1,11 @@
 package com.example.withcam
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.*
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -74,6 +77,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.withcam.ui.theme.WithCamTheme
 import kotlinx.coroutines.delay
 import java.io.OutputStream
@@ -87,8 +93,8 @@ import kotlin.math.roundToInt
 class OverlayPhoto(
     val id: String = UUID.randomUUID().toString(),
     val uri: Uri,
-    initialRelX: Float = 0.2f,
-    initialRelY: Float = 0.2f,
+    initialRelX: Float = 0.5f,
+    initialRelY: Float = 0.5f,
     initialSizeDp: Float = 160f
 ) {
     var relX by mutableStateOf(initialRelX)
@@ -110,6 +116,11 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.statusBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
         
         cameraExecutor = Executors.newSingleThreadExecutor()
 
@@ -141,11 +152,13 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
     var sensorRotation by remember { mutableStateOf(Surface.ROTATION_0) }
     val overlayPhotos = remember { mutableStateListOf<OverlayPhoto>() }
     var selectedPhotoId by remember { mutableStateOf<String?>(null) }
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     
-    // カメラのオンオフ状態
+    // UIコンテナ全体のサイズ
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    // 実際のプレビュー表示エリアのサイズと位置
+    var previewViewRect by remember { mutableStateOf(Rect()) }
+    
     var isCameraOn by remember { mutableStateOf(true) }
-    // 設定画面の表示状態
     var showSettings by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
@@ -167,11 +180,19 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
     var showSaveMessage by remember { mutableStateOf(false) }
     var showShutterMessage by remember { mutableStateOf(false) }
 
+    LaunchedEffect(showSettings) {
+        if (showSettings) isCameraOn = false
+    }
+
     if (hasCameraPermission) {
         if (showSettings) {
             SettingsScreen(onClose = { showSettings = false })
         } else {
-            val previewView = remember(context) { PreviewView(context) }
+            val previewView = remember(context) { 
+                PreviewView(context).apply {
+                    scaleType = PreviewView.ScaleType.FIT_CENTER
+                }
+            }
             val imageCapture = remember { ImageCapture.Builder().build() }
             val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
 
@@ -212,20 +233,46 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
             }
 
             val navPadding = WindowInsets.navigationBars.asPaddingValues()
-            val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
 
             Box(modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { containerSize = it.size }
                 .clickable { selectedPhotoId = null }
             ) {
-                if (isCameraOn) {
-                    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-                } else {
-                    // カメラオフ時の少し白めのグレー背景
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFDCDCDC)))
+                val msgRotation = if (isLandscape) (if (sensorRotation == Surface.ROTATION_270) 180f else 0f) else (if (sensorRotation == Surface.ROTATION_180) 180f else 0f)
+                // プレビュー表示エリア
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            if (isLandscape) 
+                                PaddingValues(start = 0.dp, end = 120.dp, top = 0.dp, bottom = 0.dp) 
+                            else 
+                                PaddingValues(start = 0.dp, end = 0.dp, top = 40.dp, bottom = 150.dp)
+                        )
+                        .onGloballyPositioned { coordinates ->
+                            val pos = coordinates.positionInRoot()
+                            previewViewRect = Rect(
+                                pos.x.toInt(),
+                                pos.y.toInt(),
+                                (pos.x + coordinates.size.width).toInt(),
+                                (pos.y + coordinates.size.height).toInt()
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isCameraOn) {
+                        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(if (isLandscape) 4f / 3f else 3f / 4f)
+                                .background(Color(0xFFDCDCDC), RoundedCornerShape(12.dp))
+                        )
+                    }
                 }
 
+                // 写真オーバーレイ
                 overlayPhotos.forEach { photo ->
                     val isSelected = selectedPhotoId == photo.id
                     val absX = photo.relX * containerSize.width
@@ -253,7 +300,7 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                             IconButton(
                                 onClick = { overlayPhotos.remove(photo); selectedPhotoId = null },
                                 modifier = Modifier.align(Alignment.TopEnd).size(32.dp).background(Color.Red.copy(alpha = 0.8f), RoundedCornerShape(4.dp))
-                            ) { Icon(Icons.Default.Delete, "削除", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                            ) { Icon(imageVector = Icons.Default.Delete, contentDescription = "削除", tint = Color.White, modifier = Modifier.size(20.dp)) }
 
                             Box(
                                 modifier = Modifier
@@ -284,118 +331,95 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                     }
                 }
 
+                // 設定ボタン (右上)
+                IconButton(
+                    onClick = { showSettings = true },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 48.dp, end = 16.dp)
+                        .size(48.dp)
+                        .background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                ) {
+                    Icon(Icons.Default.Settings, "Settings", modifier = Modifier.size(28.dp).rotate(msgRotation), tint = Color.White)
+                }
+
                 if (isLandscape) {
                     val navEnd = navPadding.calculateEndPadding(layoutDirection)
-                    val statusTop = statusBarPadding.calculateTopPadding()
-                    Box(modifier = Modifier.fillMaxWidth().height(statusTop).background(Color.Black.copy(alpha = 0.7f)).align(Alignment.TopCenter))
-                    
-                    // 右側の操作バー
-                    Box(modifier = Modifier.fillMaxHeight().width(100.dp + navEnd).background(Color.Black).align(Alignment.CenterEnd)) {
+                    Box(modifier = Modifier.fillMaxHeight().width(110.dp + navEnd).align(Alignment.CenterEnd)) {
                         Column(
                             modifier = Modifier.fillMaxSize().padding(end = navEnd),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceEvenly // 均等配置で間隔を広げる
+                            verticalArrangement = Arrangement.spacedBy(80.dp, Alignment.CenterVertically)
                         ) {
-                            // カメラオンオフスイッチ
-                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
+                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(
-                                    imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    contentDescription = "Camera Toggle",
-                                    modifier = Modifier.size(28.dp).rotate(iconRotation),
-                                    tint = Color.White
-                                )
+                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
                             }
-
-                            // ギャラリー
-                            IconButton(onClick = { photoPickerLauncher.launch("image/*") }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(28.dp).rotate(iconRotation), tint = Color.White)
-                            }
-
-                            // シャッター
-                            Box(modifier = Modifier.size(72.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(18.dp))
+                            Box(modifier = Modifier.size(84.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(20.dp))
                                 .clickable(enabled = isCameraOn) {
                                     showShutterMessage = true
                                     playSound(context)
-                                    takePhoto(context, imageCapture, cameraExecutor, overlayPhotos, containerSize, isCameraOn) {
+                                    takePhoto(context, imageCapture, cameraExecutor, overlayPhotos, containerSize, previewViewRect, isCameraOn) {
                                         showShutterMessage = false
                                         showSaveMessage = true
                                     }
                                 }, contentAlignment = Alignment.Center) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(40.dp).rotate(iconRotation), tint = Color.Black)
+                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp).rotate(iconRotation), tint = Color.Black)
                             }
-
-                            // 設定
-                            IconButton(onClick = { showSettings = true }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
+                            IconButton(onClick = { 
+                                isCameraOn = false
+                                photoPickerLauncher.launch("image/*") 
+                            }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_270) 180f else 0f
-                                Icon(Icons.Default.Settings, "Settings", modifier = Modifier.size(28.dp).rotate(iconRotation), tint = Color.White)
+                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
                             }
                         }
                     }
                 } else {
                     val navBottom = navPadding.calculateBottomPadding()
-                    val statusTop = statusBarPadding.calculateTopPadding()
-                    Box(modifier = Modifier.fillMaxWidth().height(statusTop).background(Color.Black).align(Alignment.TopCenter))
-                    
-                    // 下部の操作バー
-                    Box(modifier = Modifier.fillMaxWidth().height(120.dp + navBottom).background(Color.Black).align(Alignment.BottomCenter)) {
+                    Box(modifier = Modifier.fillMaxWidth().height(140.dp + navBottom).align(Alignment.BottomCenter)) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(bottom = navBottom),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly // 均等配置で間隔を広げる
+                            horizontalArrangement = Arrangement.spacedBy(64.dp, Alignment.CenterHorizontally)
                         ) {
-                            // カメラオンオフスイッチ
-                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
+                            IconButton(onClick = { isCameraOn = !isCameraOn }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(
-                                    imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    contentDescription = "Camera Toggle",
-                                    modifier = Modifier.size(28.dp).rotate(iconRotation),
-                                    tint = Color.White
-                                )
+                                Icon(imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = "Camera Toggle", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
                             }
-
-                            // ギャラリー
-                            IconButton(onClick = { photoPickerLauncher.launch("image/*") }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
-                                val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(28.dp).rotate(iconRotation), tint = Color.White)
-                            }
-
-                            // シャッター
-                            Box(modifier = Modifier.size(72.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(18.dp))
+                            Box(modifier = Modifier.size(84.dp).background(if (isCameraOn) Color.White else Color.Gray, RoundedCornerShape(20.dp))
                                 .clickable(enabled = isCameraOn) {
                                     showShutterMessage = true
                                     playSound(context)
-                                    takePhoto(context, imageCapture, cameraExecutor, overlayPhotos, containerSize, isCameraOn) {
+                                    takePhoto(context, imageCapture, cameraExecutor, overlayPhotos, containerSize, previewViewRect, isCameraOn) {
                                         showShutterMessage = false
                                         showSaveMessage = true
                                     }
                                 }, contentAlignment = Alignment.Center) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(40.dp).rotate(iconRotation), tint = Color.Black)
+                                Icon(Icons.Default.CameraAlt, "Take Photo", modifier = Modifier.size(44.dp).rotate(iconRotation), tint = Color.Black)
                             }
-
-                            // 設定
-                            IconButton(onClick = { showSettings = true }, modifier = Modifier.size(56.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(12.dp))) {
+                            IconButton(onClick = { 
+                                isCameraOn = false
+                                photoPickerLauncher.launch("image/*") 
+                            }, modifier = Modifier.size(64.dp).background(Color.DarkGray.copy(alpha = 0.7f), RoundedCornerShape(14.dp))) {
                                 val iconRotation = if (sensorRotation == Surface.ROTATION_180) 180f else 0f
-                                Icon(Icons.Default.Settings, "Settings", modifier = Modifier.size(28.dp).rotate(iconRotation), tint = Color.White)
+                                Icon(Icons.Default.PhotoLibrary, "Pick Photo", modifier = Modifier.size(32.dp).rotate(iconRotation), tint = Color.White)
                             }
                         }
                     }
                 }
 
-                val msgRotation = if (isLandscape) (if (sensorRotation == Surface.ROTATION_270) 180f else 0f) else (if (sensorRotation == Surface.ROTATION_180) 180f else 0f)
                 Box(modifier = Modifier.align(Alignment.Center)) {
                     AnimatedVisibility(visible = showShutterMessage, enter = fadeIn(), exit = fadeOut()) {
                         Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp), modifier = Modifier.rotate(msgRotation)) {
-                            Text("撮影", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                            Text(text = "撮影", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     AnimatedVisibility(visible = showSaveMessage, enter = fadeIn(), exit = fadeOut()) {
                         Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp), modifier = Modifier.rotate(msgRotation)) {
-                            Text("画像を保存しました", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                            Text(text = "画像を保存しました", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         LaunchedEffect(showSaveMessage) { if (showSaveMessage) { delay(2000); showSaveMessage = false } }
                     }
@@ -414,6 +438,14 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
 fun SettingsScreen(onClose: () -> Unit) {
     var showLicenseDetail by remember { mutableStateOf(false) }
     val context = LocalContext.current
+
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        onDispose { activity?.requestedOrientation = originalOrientation }
+    }
+
     BackHandler { if (showLicenseDetail) showLicenseDetail = false else onClose() }
 
     Scaffold(
@@ -439,36 +471,27 @@ fun SettingsScreen(onClose: () -> Unit) {
                     Text("WithCam", style = MaterialTheme.typography.headlineSmall, color = Color.Black, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(16.dp))
                     Text("このアプリは以下のオープンソースライブラリと技術を使用しています：", style = MaterialTheme.typography.bodyMedium)
-                    
                     Spacer(modifier = Modifier.height(24.dp))
-                    
                     Text("Android Jetpack CameraX", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("カメラ機能の高度な制御と最適化のために使用しています。", style = MaterialTheme.typography.bodySmall)
                     Text("公式ドキュメントを開く", color = Color(0xFF1A73E8), textDecoration = TextDecoration.Underline,
                         modifier = Modifier.padding(top = 4.dp).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://developer.android.com/training/camerax"))) })
-                    
                     Spacer(modifier = Modifier.height(24.dp))
-                    
                     Text("Jetpack Compose", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("宣言的UIフレームワークとして、直感的なインターフェースの構築に使用しています。", style = MaterialTheme.typography.bodySmall)
                     Text("公式ドキュメントを開く", color = Color(0xFF1A73E8), textDecoration = TextDecoration.Underline,
                         modifier = Modifier.padding(top = 4.dp).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://developer.android.com/jetpack/compose"))) })
-
                     Spacer(modifier = Modifier.height(24.dp))
-
                     Text("Material Symbols & Icons", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("Googleが提供する、分かりやすく一貫性のあるアイコンセットを使用しています。", style = MaterialTheme.typography.bodySmall)
                     Text("Google Fontsを開く", color = Color(0xFF1A73E8), textDecoration = TextDecoration.Underline,
                         modifier = Modifier.padding(top = 4.dp).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://fonts.google.com/icons"))) })
-                    
                     Spacer(modifier = Modifier.height(32.dp))
-
                     Text("シャッター音 : OtoLogic様", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("OtoLogic様のサイトを開く", color = Color(0xFF1A73E8), textDecoration = TextDecoration.Underline,
                         modifier = Modifier.padding(top = 4.dp).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://otologic.jp"))) })
-
                     Spacer(modifier = Modifier.height(32.dp))
-//                    Text("Copyright (c) 2024 WithCam Team. All rights reserved.", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    Text("Copyright (c) 2024 WithCam Team. All rights reserved.", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                 }
             }
         }
@@ -496,13 +519,20 @@ private fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
 
 private fun playSound(context: Context) {
     val mediaPlayer = MediaPlayer.create(context, R.raw.shutter)
-    val audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
     mediaPlayer.setAudioAttributes(audioAttributes)
-    mediaPlayer.setVolume(0.5f, 0.5f)
+    mediaPlayer.setVolume(1.0f, 1.0f) // 最大音量に設定
     try {
+        // LoudnessEnhancerでさらに音圧を上げる (1000mB = +10dB)
         val enhancer = LoudnessEnhancer(mediaPlayer.audioSessionId)
-        enhancer.setTargetGain(500); enhancer.enabled = true
-    } catch (e: Exception) {}
+        enhancer.setTargetGain(1000) 
+        enhancer.enabled = true
+    } catch (e: Exception) {
+        Log.e("WithCam", "LoudnessEnhancer failed", e)
+    }
     mediaPlayer.setOnCompletionListener { it.release() }
     mediaPlayer.start()
 }
@@ -513,6 +543,7 @@ private fun takePhoto(
     executor: ExecutorService,
     overlayPhotos: List<OverlayPhoto>,
     containerSize: IntSize,
+    previewViewRect: Rect,
     isCameraOn: Boolean,
     onSaved: () -> Unit
 ) {
@@ -521,38 +552,62 @@ private fun takePhoto(
     fun processBitmap(sourceBitmap: Bitmap) {
         val resultBitmap = sourceBitmap.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(resultBitmap)
-        val bitmapW = resultBitmap.width.toFloat()
-        val bitmapH = resultBitmap.height.toFloat()
-        val containerW = containerSize.width.toFloat()
-        val containerH = containerSize.height.toFloat()
+        
+        val bmpW = resultBitmap.width.toFloat()
+        val bmpH = resultBitmap.height.toFloat()
+        val previewW = previewViewRect.width().toFloat()
+        val previewH = previewViewRect.height().toFloat()
 
-        val scale = Math.max(containerW / bitmapW, containerH / bitmapH)
-        val leftOffset = (containerW - bitmapW * scale) / 2f
-        val topOffset = (containerH - bitmapH * scale) / 2f
+        // プレビューエリア(FIT_CENTER)内でのカメラ映像の実際の描画サイズを計算
+        val scale = Math.min(previewW / bmpW, previewH / bmpH)
+        val actualW = bmpW * scale
+        val actualH = bmpH * scale
+        
+        // プレビューエリア内での映像のオフセット
+        val offsetXInPreview = (previewW - actualW) / 2f
+        val offsetYInPreview = (previewH - actualH) / 2f
+        
+        // 画面全体(containerSize)の中での映像の絶対座標
+        val absoluteVideoLeft = previewViewRect.left + offsetXInPreview
+        val absoluteVideoTop = previewViewRect.top + offsetYInPreview
 
         overlayPhotos.forEach { photo ->
             val overlayBitmap = loadBitmapFromUri(context, photo.uri)
             if (overlayBitmap != null) {
-                val bmpBoxSize = (photo.sizeDp * density) / scale
-                val screenX = photo.relX * containerW
-                val screenY = photo.relY * containerH
-                val calcBmpX = (screenX - leftOffset) / scale
-                val calcBmpY = (screenY - topOffset) / scale
+                // UI上のサイズをビットマップ上のピクセルサイズに変換
+                val boxSizeOnBmp = (photo.sizeDp * density) / scale
+                
+                // スクリーン上の絶対座標を計算
+                val screenX = photo.relX * containerSize.width
+                val screenY = photo.relY * containerSize.height
+                
+                // 映像エリア外に配置されたものは無視（または映像内の座標に変換）
+                val bmpX = (screenX - absoluteVideoLeft) / scale
+                val bmpY = (screenY - absoluteVideoTop) / scale
+                
                 val imgW = overlayBitmap.width.toFloat()
                 val imgH = overlayBitmap.height.toFloat()
                 val imgAspect = imgW / imgH
+                
                 val drawW: Float
                 val drawH: Float
                 if (imgAspect > 1f) {
-                    drawW = bmpBoxSize
-                    drawH = bmpBoxSize / imgAspect
+                    drawW = boxSizeOnBmp
+                    drawH = boxSizeOnBmp / imgAspect
                 } else {
-                    drawH = bmpBoxSize
-                    drawW = bmpBoxSize * imgAspect
+                    drawH = boxSizeOnBmp
+                    drawW = boxSizeOnBmp * imgAspect
                 }
-                val innerOffsetX = (bmpBoxSize - drawW) / 2f
-                val innerOffsetY = (bmpBoxSize - drawH) / 2f
-                val rect = RectF(calcBmpX + innerOffsetX, calcBmpY + innerOffsetY, calcBmpX + innerOffsetX + drawW, calcBmpY + innerOffsetY + drawH)
+                
+                val innerOffsetX = (boxSizeOnBmp - drawW) / 2f
+                val innerOffsetY = (boxSizeOnBmp - drawH) / 2f
+                
+                val rect = RectF(
+                    bmpX + innerOffsetX, 
+                    bmpY + innerOffsetY, 
+                    bmpX + innerOffsetX + drawW, 
+                    bmpY + innerOffsetY + drawH
+                )
                 canvas.drawBitmap(overlayBitmap, null, rect, null)
             }
         }
@@ -569,8 +624,9 @@ private fun takePhoto(
             override fun onError(exception: ImageCaptureException) { Log.e("WithCam", "Capture failed", exception) }
         })
     } else {
-        // カメラオフ時はグレー背景のビットマップを作成
-        val grayBitmap = Bitmap.createBitmap(containerSize.width, containerSize.height, Bitmap.Config.ARGB_8888)
+        val width = if (previewViewRect.width() > 0) previewViewRect.width() else containerSize.width
+        val height = if (previewViewRect.height() > 0) previewViewRect.height() else containerSize.height
+        val grayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(grayBitmap)
         canvas.drawColor(Color(0xFFDCDCDC).toArgb())
         processBitmap(grayBitmap)
