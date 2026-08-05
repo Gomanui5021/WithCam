@@ -30,6 +30,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -107,15 +110,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val lp = window.attributes
-        lp.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
-        window.attributes = lp
+        
+        applyRotationAnimation()
         
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        applyRotationAnimation()
 
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.statusBars())
@@ -131,6 +133,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        applyRotationAnimation()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyRotationAnimation()
+    }
+
+    private fun applyRotationAnimation() {
+        val lp = window.attributes
+        lp.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+        window.attributes = lp
     }
 
     override fun onDestroy() {
@@ -159,6 +177,12 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
     
     var isCameraOn by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
+    var selectedRatio by remember { mutableStateOf("4:3") }
+
+    val selectedAspectRatio = when (selectedRatio) {
+        "16:9" -> AspectRatio.RATIO_16_9
+        else -> AspectRatio.RATIO_4_3
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -185,14 +209,27 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
 
     if (hasCameraPermission) {
         if (showSettings) {
-            SettingsScreen(onClose = { showSettings = false })
+            SettingsScreen(
+                onClose = { showSettings = false },
+                selectedRatio = selectedRatio,
+                onRatioSelected = { selectedRatio = it }
+            )
         } else {
             val previewView = remember(context) { 
                 PreviewView(context).apply {
-                    scaleType = PreviewView.ScaleType.FIT_CENTER
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
             }
-            val imageCapture = remember { ImageCapture.Builder().build() }
+            val imageCapture = remember(selectedAspectRatio) {
+                ImageCapture.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy(selectedAspectRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                            .build()
+                    )
+                    .build()
+            }
             val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
 
             DisposableEffect(context, imageCapture) {
@@ -215,13 +252,21 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                 onDispose { orientationEventListener.disable() }
             }
 
-            LaunchedEffect(previewView, lifecycleOwner, isCameraOn) {
+            LaunchedEffect(previewView, lifecycleOwner, isCameraOn, selectedAspectRatio) {
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 cameraProviderFuture.addListener({
                     val cameraProvider = cameraProviderFuture.get()
                     cameraProvider.unbindAll()
                     if (isCameraOn) {
-                        val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                        val preview = Preview.Builder()
+                            .setResolutionSelector(
+                                ResolutionSelector.Builder()
+                                    .setAspectRatioStrategy(AspectRatioStrategy(selectedAspectRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                                    .build()
+                            )
+                            .build()
+                            .also { it.setSurfaceProvider(previewView.surfaceProvider) }
                         try {
                             cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, imageCapture)
                         } catch (e: Exception) {
@@ -247,26 +292,32 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
                                 PaddingValues(start = 0.dp, end = 120.dp, top = 0.dp, bottom = 0.dp)
                             else
                                 PaddingValues(start = 0.dp, end = 0.dp, top = 40.dp, bottom = 150.dp)
-                        )
-                        .onGloballyPositioned { coordinates ->
-                            val pos = coordinates.positionInRoot()
-                            previewViewRect = Rect(
-                                pos.x.toInt(),
-                                pos.y.toInt(),
-                                (pos.x + coordinates.size.width).toInt(),
-                                (pos.y + coordinates.size.height).toInt()
-                            )
-                        },
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isCameraOn) {
-                        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(if (isLandscape) 4f / 3f else 3f / 4f)
-                                .background(Color(0xFFDCDCDC), RoundedCornerShape(12.dp))
-                        )
+                    val boxRatio = when(selectedRatio) {
+                        "16:9" -> if (isLandscape) 16f/9f else 9f/16f
+                        "1:1" -> 1f
+                        else -> if (isLandscape) 4f/3f else 3f/4f
+                    }
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(boxRatio)
+                            .onGloballyPositioned { coordinates ->
+                                val pos = coordinates.positionInRoot()
+                                previewViewRect = Rect(
+                                    pos.x.toInt(),
+                                    pos.y.toInt(),
+                                    (pos.x + coordinates.size.width).toInt(),
+                                    (pos.y + coordinates.size.height).toInt()
+                                )
+                            }
+                            .background(if (isCameraOn) Color.Transparent else Color(0xFFDCDCDC), RoundedCornerShape(if (isCameraOn) 0.dp else 12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isCameraOn) {
+                            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
 
@@ -431,7 +482,11 @@ fun CameraScreen(cameraExecutor: ExecutorService) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onClose: () -> Unit) {
+fun SettingsScreen(
+    onClose: () -> Unit,
+    selectedRatio: String,
+    onRatioSelected: (String) -> Unit
+) {
     var showLicenseDetail by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
@@ -455,6 +510,25 @@ fun SettingsScreen(onClose: () -> Unit) {
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize().background(Color.White)) {
             if (!showLicenseDetail) {
+                ListItem(
+                    headlineContent = { Text("出力サイズ") },
+                    leadingContent = { Icon(Icons.Default.AspectRatio, null) },
+                    supportingContent = {
+                        Row(
+                            modifier = Modifier.padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("4:3", "16:9", "1:1").forEach { ratio ->
+                                FilterChip(
+                                    selected = selectedRatio == ratio,
+                                    onClick = { onRatioSelected(ratio) },
+                                    label = { Text(ratio) }
+                                )
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider(color = Color.LightGray)
                 ListItem(
                     headlineContent = { Text("ライセンス") },
                     leadingContent = { Icon(Icons.Default.Description, null) },
@@ -488,6 +562,11 @@ fun SettingsScreen(onClose: () -> Unit) {
                         modifier = Modifier.padding(top = 4.dp).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://otologic.jp"))) })
                     Spacer(modifier = Modifier.height(32.dp))
                     Text("Copyright (c) 2024 WithCam Team. All rights reserved.", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    val versionName = try {
+                        val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                        pInfo.versionName
+                    } catch (e: Exception) { "unknown" }
+                    Text("Withcam ver $versionName", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                 }
             }
         }
@@ -554,8 +633,9 @@ private fun takePhoto(
         val previewW = previewViewRect.width().toFloat()
         val previewH = previewViewRect.height().toFloat()
 
-        // プレビューエリア(FIT_CENTER)内でのカメラ映像の実際の描画サイズを計算
-        val scale = Math.min(previewW / bmpW, previewH / bmpH)
+        // プレビューエリア内でのカメラ映像の実際の描画サイズを計算
+        // FILL_CENTERの場合、アスペクト比が一致していればFIT_CENTERと同じ
+        val scale = Math.max(previewW / bmpW, previewH / bmpH)
         val actualW = bmpW * scale
         val actualH = bmpH * scale
         
@@ -607,7 +687,11 @@ private fun takePhoto(
                 canvas.drawBitmap(overlayBitmap, null, rect, null)
             }
         }
-        saveBitmapToGallery(context, resultBitmap, onSaved)
+        
+        // 出力サイズに合わせてクロップ
+        val targetAspect = previewW / previewH
+        val croppedBitmap = cropToAspectRatio(resultBitmap, targetAspect)
+        saveBitmapToGallery(context, croppedBitmap, onSaved)
     }
 
     if (isCameraOn) {
@@ -638,6 +722,26 @@ private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
     val matrix = Matrix()
     matrix.postRotate(image.imageInfo.rotationDegrees.toFloat())
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+}
+
+private fun cropToAspectRatio(bitmap: Bitmap, aspectRatio: Float): Bitmap {
+    val currentAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
+    return if (Math.abs(currentAspect - aspectRatio) < 0.01f) {
+        bitmap
+    } else {
+        val targetWidth: Int
+        val targetHeight: Int
+        if (currentAspect > aspectRatio) {
+            targetHeight = bitmap.height
+            targetWidth = (bitmap.height * aspectRatio).toInt()
+        } else {
+            targetWidth = bitmap.width
+            targetHeight = (bitmap.width / aspectRatio).toInt()
+        }
+        val x = (bitmap.width - targetWidth) / 2
+        val y = (bitmap.height - targetHeight) / 2
+        Bitmap.createBitmap(bitmap, x, y, targetWidth, targetHeight)
+    }
 }
 
 private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, onSaved: () -> Unit) {
